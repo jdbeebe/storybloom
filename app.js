@@ -586,7 +586,7 @@ async function movePage(dir) {
 }
 
 /* ---------------- voice ---------------- */
-let recorder = null, recTimer = null, voiceAudio = null;
+let recorder = null, recTimer = null;
 async function toggleRecord() {
   if (recorder) { recorder.stop(); return; }
   if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') {
@@ -638,14 +638,44 @@ function renderVoice() {
   $('#playVoice').hidden = !has;
   $('#delVoice').hidden = !has;
 }
-function playBlob(blob) {
+/* Recordings play through Web Audio, not <audio src="blob:...">: some hosts send a
+   Content-Security-Policy whose media-src blocks blob: URLs, and an AudioContext
+   unlocked by a tap can keep playing later (iPad autoplay rules). */
+let audioCtx = null, voiceSrc = null, playToken = 0;
+const decodedAudio = new WeakMap();
+function unlockAudio() {
+  const AC = window.AudioContext || window.webkitAudioContext;
+  if (!AC) return null;
+  if (!audioCtx) audioCtx = new AC();
+  if (audioCtx.state === 'suspended') audioCtx.resume().catch(() => {});
+  return audioCtx;
+}
+async function playBlob(blob) {
   stopAudio();
-  voiceAudio = new Audio(URL.createObjectURL(blob));
-  voiceAudio.play().catch(() => {});
-  return voiceAudio;
+  const ctx = unlockAudio();
+  if (!ctx || !blob) return;
+  const token = playToken;
+  try {
+    let buf = decodedAudio.get(blob);
+    if (!buf) {
+      const data = await blob.arrayBuffer();
+      buf = await new Promise((res, rej) => ctx.decodeAudioData(data, res, rej));
+      decodedAudio.set(blob, buf);
+    }
+    if (token !== playToken) return;   // something else started or stopped meanwhile
+    const src = ctx.createBufferSource();
+    src.buffer = buf;
+    src.connect(ctx.destination);
+    src.start();
+    voiceSrc = src;
+  } catch (err) {
+    console.error(err);
+    toast('That recording can’t play on this device. Try recording it again.');
+  }
 }
 function stopAudio() {
-  if (voiceAudio) { voiceAudio.pause(); URL.revokeObjectURL(voiceAudio.src); voiceAudio = null; }
+  playToken++;
+  if (voiceSrc) { try { voiceSrc.stop(); } catch {} voiceSrc = null; }
   if ('speechSynthesis' in window) speechSynthesis.cancel();
 }
 
@@ -814,17 +844,21 @@ async function setBackground({ color, photo }) {
 }
 async function onPhotoPicked(file) {
   if (!file) return;
-  const url = URL.createObjectURL(file);
   try {
-    const img = await loadImg(url);
+    // read as a data: URL (blob: URLs can be blocked by the host's img-src policy)
+    const dataUrl = await new Promise((res, rej) => {
+      const r = new FileReader();
+      r.onload = () => res(r.result);
+      r.onerror = () => rej(r.error);
+      r.readAsDataURL(file);
+    });
+    const img = await loadImg(dataUrl);
     const c = mkCanvas(W, H);
     drawCover(c.getContext('2d'), img);
     const src = c.toDataURL('image/jpeg', 0.85);
     await setBackground({ photo: { kind: 'own', id: uid(), src, name: 'My photo' } });
   } catch {
     toast('I couldn’t open that picture.');
-  } finally {
-    URL.revokeObjectURL(url);
   }
 }
 
@@ -1319,6 +1353,9 @@ function wire() {
     else if (e.key === 'Escape') { closePanels(); selected = null; render(); }
   });
 
+  // the first tap anywhere unlocks sound for the whole session
+  document.addEventListener('pointerdown', unlockAudio, { capture: true });
+  document.addEventListener('keydown', unlockAudio, { capture: true });
   document.addEventListener('visibilitychange', () => { if (document.hidden) saveNow(); });
   window.addEventListener('pagehide', () => saveNow());
 }
