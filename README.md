@@ -5,7 +5,9 @@ Draw it. Say it. Make it a book. A draw-and-tell storybook maker for kids.
 - Draw with pencil, marker, crayon, fill and eraser
 - Stickers, words and speech bubbles
 - Photo scenes (nature and animals) or your own photos
-- Record your voice on each page, then read the book with page turns
+- Group: circle part of a drawing (and any stickers) to make it one movable piece
+- Record your voice on each page; drag stickers or pieces while recording and they move the same way when the book plays
+- Read the book with page turns
 - Print or save as PDF
 
 No accounts and no server: books are saved in the browser on the device you use.

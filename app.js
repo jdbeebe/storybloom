@@ -24,6 +24,7 @@ const ICONS = {
   crayon: '<path d="M4 20l2-6L16 4l4 4-10 10z"/><path d="M6 14l4 4"/><path d="M13 7l4 4"/>',
   eraser: '<path d="M8 21h12"/><path d="M3.5 15.5l10-10 6 6-7 7H7z"/><path d="M9 10l6 6"/>',
   fill: '<path d="M4.5 11.5L11 5l7 7-6.5 6.5a2 2 0 01-2.8 0l-4.2-4.2a2 2 0 010-2.8z"/><path d="M4.5 11.5h13.5"/><path d="M20 15s1.8 2.3 1.8 3.6a1.8 1.8 0 01-3.6 0C18.2 17.3 20 15 20 15z"/>',
+  lasso: '<path d="M12 4c5 0 9 2.2 9 5s-4 5-9 5-9-2.2-9-5 4-5 9-5z" stroke-dasharray="3.2 2.6"/><path d="M6.5 12.6c-.8 1.6-.2 3.4 1.6 4.2L7 21"/>',
   move: '<path d="M12 3v18M3 12h18"/><path d="M9 6l3-3 3 3M9 18l3 3 3-3M6 9l-3 3 3 3M18 9l3 3-3 3"/>',
   star: '<path d="M12 3l2.7 5.6 6.1.9-4.4 4.3 1 6.1L12 17l-5.4 2.9 1-6.1-4.4-4.3 6.1-.9z"/>',
   text: '<path d="M5 7V5h14v2"/><path d="M12 5v14"/><path d="M9 19h6"/>',
@@ -134,8 +135,24 @@ function textLayout(ctx, o) {
   return { lines, lh, w, h: lines.length * lh };
 }
 
+/* A "pic" is a grouped piece: part of the drawing plus any stickers or words, flattened
+   into one image so it can be moved, resized and animated like a sticker.
+   o.size is its width; o.ar its height/width; o.pid names its pixels (copies share them). */
+const picCache = new Map();   // pid -> canvas or image
+function loadPic(o) {
+  if (picCache.has(o.pid)) return Promise.resolve();
+  return loadImg(o.src).then((img) => { picCache.set(o.pid, img); }).catch((e) => console.error(e));
+}
+const preloadPics = (objs) => Promise.all((objs || []).filter((o) => o.type === 'pic').map(loadPic));
+function sizeLimits(o) {
+  if (o.type === 'sticker') return [40, 900];
+  if (o.type === 'pic') return [40, 2400];
+  return [28, 220];
+}
+
 function objBox(o) {
   if (o.type === 'sticker') return { x: o.x - o.size / 2, y: o.y - o.size / 2, w: o.size, h: o.size };
+  if (o.type === 'pic') { const h = o.size * o.ar; return { x: o.x - o.size / 2, y: o.y - h / 2, w: o.size, h }; }
   const L = textLayout(vctx, o);
   const pad = o.bubble ? o.size * 0.55 : o.size * 0.15;
   const w = L.w + pad * 2, h = L.h + pad * 2;
@@ -161,6 +178,14 @@ function drawObject(ctx, o) {
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
     ctx.fillText(o.char, 0, o.size * 0.04);
+  } else if (o.type === 'pic') {
+    const img = picCache.get(o.pid);
+    if (img) {
+      const h = o.size * o.ar;
+      ctx.translate(o.x, o.y);
+      if (o.flip) ctx.scale(-1, 1);
+      ctx.drawImage(img, -o.size / 2, -h / 2, o.size, h);
+    } else loadPic(o).then(() => { if (story) requestRender(); });
   } else {
     const L = textLayout(ctx, o);
     const b = objBox(o);
@@ -248,6 +273,20 @@ function render(showSelection = true) {
   vctx.drawImage(drawCanvas, 0, 0);
   if (stroke && stroke.layered) drawLiveStroke(vctx);
   for (const o of objects) drawObject(vctx, atTime(o, animTime));
+  if (lasso && lasso.length > 1) {
+    vctx.save();
+    vctx.beginPath();
+    lasso.forEach((q, i) => (i ? vctx.lineTo(q.x, q.y) : vctx.moveTo(q.x, q.y)));
+    vctx.closePath();
+    vctx.fillStyle = 'rgba(58,111,247,.12)';
+    vctx.fill();
+    vctx.lineWidth = 6;
+    vctx.lineJoin = 'round';
+    vctx.setLineDash([18, 12]);
+    vctx.strokeStyle = '#3a6ff7';
+    vctx.stroke();
+    vctx.restore();
+  }
   if (showSelection && selected && !stroke && animTime === null) {
     const b = objBox(selected);
     vctx.save();
@@ -413,6 +452,61 @@ function floodFill(x0, y0, hex) {
   dctx.putImageData(img, 0, 0);
 }
 
+/* ---------------- group (lasso) ---------------- */
+let lasso = null;
+function finishLasso() {
+  const poly = lasso;
+  lasso = null;
+  const xs = poly.map((q) => q.x), ys = poly.map((q) => q.y);
+  const area = Math.abs(poly.reduce((a, q, i) => { const r = poly[(i + 1) % poly.length]; return a + q.x * r.y - r.x * q.y; }, 0)) / 2;
+  if (poly.length < 3 || area < 900) { render(); return; }
+  const path = new Path2D();
+  poly.forEach((q, i) => (i ? path.lineTo(q.x, q.y) : path.moveTo(q.x, q.y)));
+  path.closePath();
+  // stickers and words whose middle is inside the loop come along
+  const inside = objects.filter((o) => { const b = objBox(o); return vctx.isPointInPath(path, b.x + b.w / 2, b.y + b.h / 2); });
+  let x0 = Math.min(...xs), y0 = Math.min(...ys), x1 = Math.max(...xs), y1 = Math.max(...ys);
+  for (const o of inside) { const b = objBox(o); x0 = Math.min(x0, b.x); y0 = Math.min(y0, b.y); x1 = Math.max(x1, b.x + b.w); y1 = Math.max(y1, b.y + b.h); }
+  x0 = Math.floor(x0) - 4; y0 = Math.floor(y0) - 4; x1 = Math.ceil(x1) + 4; y1 = Math.ceil(y1) + 4;
+  const piece = mkCanvas(x1 - x0, y1 - y0);
+  const pc = piece.getContext('2d', { willReadFrequently: true });
+  pc.translate(-x0, -y0);
+  pc.save();
+  pc.clip(path);
+  pc.drawImage(drawCanvas, 0, 0);
+  pc.restore();
+  for (const o of inside) drawObject(pc, o);
+  // trim to what was actually drawn
+  const data = pc.getImageData(0, 0, piece.width, piece.height).data;
+  let tx0 = piece.width, ty0 = piece.height, tx1 = -1, ty1 = -1;
+  for (let y = 0, i = 3; y < piece.height; y++) {
+    for (let x = 0; x < piece.width; x++, i += 4) {
+      if (data[i] > 8) { if (x < tx0) tx0 = x; if (x > tx1) tx1 = x; if (y < ty0) ty0 = y; if (y > ty1) ty1 = y; }
+    }
+  }
+  if (tx1 < 0) { render(); toast('Draw a loop around something you drew.'); return; }
+  const tw = tx1 - tx0 + 1, th = ty1 - ty0 + 1;
+  const out = mkCanvas(tw, th);
+  out.getContext('2d').drawImage(piece, tx0, ty0, tw, th, 0, 0, tw, th);
+  pushUndo();
+  dctx.save();
+  dctx.globalCompositeOperation = 'destination-out';
+  dctx.fill(path);
+  dctx.restore();
+  objects = objects.filter((o) => !inside.includes(o));
+  page().objects = objects;
+  const pid = uid();
+  picCache.set(pid, out);
+  const o = { id: uid(), type: 'pic', pid, src: out.toDataURL('image/png'), ar: th / tw,
+    x: x0 + tx0 + tw / 2, y: y0 + ty0 + th / 2, size: tw, flip: false };
+  objects.push(o);
+  setTool('select');
+  selected = o;
+  render();
+  markDirty();
+  toast(page().audio || recorder ? 'It’s one piece now! Drag it around.' : 'It’s one piece now! Drag it, or tap Record and make it move.');
+}
+
 /* ---------------- undo / redo ---------------- */
 function snapshot() {
   const c = mkCanvas(W, H);
@@ -506,6 +600,7 @@ async function loadPage(i) {
   dctx.globalCompositeOperation = 'source-over';
   dctx.clearRect(0, 0, W, H);
   bgImage = p.bgPhoto ? await getPhoto(p.bgPhoto.src) : null;
+  await preloadPics(objects);
   if (p.drawing) {
     try { dctx.drawImage(await loadImg(p.drawing), 0, 0); } catch (e) { console.error(e); }
   }
@@ -1043,7 +1138,7 @@ function selAction(act) {
   if (!o) return;
   if (act === 'edit') { openTextDialog(o); return; }
   pushUndo();
-  const max = o.type === 'sticker' ? 900 : 220, min = o.type === 'sticker' ? 40 : 28;
+  const [min, max] = sizeLimits(o);
   if (act === 'bigger') o.size = Math.min(max, Math.round(o.size * 1.2));
   if (act === 'smaller') o.size = Math.max(min, Math.round(o.size / 1.2));
   if (act === 'flip') o.flip = !o.flip;
@@ -1095,6 +1190,11 @@ view.addEventListener('pointerdown', (e) => {
     }
     return;
   }
+  if (tool === 'lasso') {
+    lasso = [pt];
+    render();
+    return;
+  }
   if (tool === 'fill') {
     pushUndo();
     floodFill(pt.x, pt.y, color);
@@ -1109,6 +1209,11 @@ view.addEventListener('pointermove', (e) => {
   if (stroke) {
     const evs = e.getCoalescedEvents ? e.getCoalescedEvents() : [e];
     for (const ev of (evs.length ? evs : [e])) extendStroke(toPoint(ev));
+    return;
+  }
+  if (lasso) {
+    const pt = toPoint(e), last = lasso[lasso.length - 1];
+    if (Math.hypot(pt.x - last.x, pt.y - last.y) > 4) { lasso.push(pt); requestRender(); }
     return;
   }
   if (!drag) return;
@@ -1126,7 +1231,7 @@ view.addEventListener('pointermove', (e) => {
     o.x = nx;
     o.y = ny;
   } else {
-    const max = o.type === 'sticker' ? 900 : 220, min = o.type === 'sticker' ? 40 : 28;
+    const [min, max] = sizeLimits(o);
     const d = Math.hypot(pt.x - drag.c.x, pt.y - drag.c.y);
     o.size = Math.max(min, Math.min(max, Math.round(drag.s0 * d / drag.d0)));
   }
@@ -1137,6 +1242,7 @@ function endPointer(e) {
   if (e.pointerId !== activePointer) return;
   activePointer = null;
   if (stroke) endStroke();
+  if (lasso) finishLasso();
   if (drag) {
     if (drag.pushed) markDirty();
     drag = null;
@@ -1237,6 +1343,7 @@ async function renderPageBase(p) {
   ctx.fillRect(0, 0, W, H);
   if (p.bgPhoto) { const img = await getPhoto(p.bgPhoto.src); if (img) drawCover(ctx, img); }
   if (p.drawing) { try { ctx.drawImage(await loadImg(p.drawing), 0, 0); } catch {} }
+  await preloadPics(p.objects);
   return c;
 }
 function drawPageAt(c, base, p, t) {
