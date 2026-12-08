@@ -87,6 +87,7 @@ let selected = null;
 let undoStack = [], redoStack = [];
 let dirty = false;
 let bgImage = null;     // photo background for the current page, if any
+let animTime = null;    // seconds into an editor puppet-show preview, or null
 
 const page = () => story.pages[pageIdx];
 const newPage = () => ({ id: uid(), bg: '#ffffff', bgPhoto: null, drawing: null, objects: [], audio: null, thumb: null });
@@ -246,8 +247,8 @@ function render(showSelection = true) {
   if (bgImage) drawCover(vctx, bgImage);
   vctx.drawImage(drawCanvas, 0, 0);
   if (stroke && stroke.layered) drawLiveStroke(vctx);
-  for (const o of objects) drawObject(vctx, o);
-  if (showSelection && selected && !stroke) {
+  for (const o of objects) drawObject(vctx, atTime(o, animTime));
+  if (showSelection && selected && !stroke && animTime === null) {
     const b = objBox(selected);
     vctx.save();
     vctx.setLineDash([16, 12]);
@@ -494,6 +495,8 @@ function drawCover(ctx, img) {
 
 /* ---------------- pages ---------------- */
 async function loadPage(i) {
+  stopPerformance();
+  stopAudio();
   pageIdx = i;
   const p = page();
   objects = p.objects || [];
@@ -610,12 +613,16 @@ async function toggleRecord() {
     clearInterval(recTimer);
     target.audio = new Blob(chunks, { type: recorder.mimeType || mime || 'audio/webm' });
     recorder = null;
+    const moved = finishPerformance();
     renderVoice();
     renderPages();
     dirty = true;
     saveNow();
-    toast('Voice saved on this page!');
+    toast(moved ? 'Saved! Tap play to watch your puppet show.' : 'Voice saved on this page!');
   };
+  recorder.onstart = () => { if (perf) perf.t0 = performance.now(); };
+  stopPerformance();
+  startPerformance(target);
   recorder.start();
   const started = Date.now();
   const btn = $('#recBtn');
@@ -629,6 +636,80 @@ async function toggleRecord() {
   tick();
   recTimer = setInterval(tick, 250);
 }
+/* ---------------- puppet show: movement recorded with the voice ----------------
+   While the voice records, every drag of a sticker or words is sampled as
+   [seconds, x, y, size] into o.path. Playback moves the object along its path
+   in time with the recording. */
+let perf = null;
+function startPerformance(target) {
+  for (const o of target.objects || []) delete o.path;   // a new take replaces the old show
+  perf = { t0: performance.now(), paths: new Map(), prevTool: tool };
+  if (target === page()) {
+    if (objects.length) {
+      setTool('select');
+      toast('Drag your stickers while you talk. They’ll move in your book!');
+    } else {
+      toast('Tip: add a sticker first, then drag it while you record.');
+    }
+  }
+}
+function recordSample(o) {
+  if (!perf) return;
+  const t = (performance.now() - perf.t0) / 1000;
+  let p = perf.paths.get(o);
+  if (!p) { p = [[0, o.x, o.y, o.size]]; perf.paths.set(o, p); }
+  const last = p[p.length - 1];
+  if (t - last[0] < 0.025) { last[1] = o.x; last[2] = o.y; last[3] = o.size; return; }
+  p.push([t, o.x, o.y, o.size]);
+}
+function finishPerformance() {
+  if (!perf) return false;
+  let moved = false;
+  for (const [o, p] of perf.paths) {
+    if (p.length < 2) continue;
+    o.path = p.map(([t, x, y, sz]) => [Math.round(t * 1000) / 1000, Math.round(x), Math.round(y), Math.round(sz)]);
+    moved = true;
+  }
+  if (perf.prevTool !== 'select') setTool(perf.prevTool);
+  perf = null;
+  return moved;
+}
+function atTime(o, t) {
+  const p = o.path;
+  if (!p || p.length < 2 || t === null) return o;
+  if (t <= p[0][0]) return { ...o, x: p[0][1], y: p[0][2], size: p[0][3] };
+  const last = p[p.length - 1];
+  if (t >= last[0]) return { ...o, x: last[1], y: last[2], size: last[3] };
+  let i = 1;
+  while (p[i][0] < t) i++;
+  const a = p[i - 1], b = p[i], k = (t - a[0]) / (b[0] - a[0] || 1);
+  return { ...o, x: a[1] + (b[1] - a[1]) * k, y: a[2] + (b[2] - a[2]) * k, size: a[3] + (b[3] - a[3]) * k };
+}
+const isAnimated = (p) => !!p && (p.objects || []).some((o) => o.path && o.path.length > 1);
+
+/* Play a page's voice and drive draw(t) with the audio clock; draw(null) at the end. */
+let perfRun = 0;
+async function performPage(p, draw) {
+  const run = ++perfRun;
+  const started = p.audio ? await playBlob(p.audio) : null;
+  if (run !== perfRun || !isAnimated(p)) return;
+  const end = Math.max(...p.objects.filter((o) => o.path).map((o) => o.path[o.path.length - 1][0]));
+  const t0 = performance.now();
+  const clock = started ? () => audioCtx.currentTime - started.start : () => (performance.now() - t0) / 1000;
+  const step = () => {
+    if (run !== perfRun) return;
+    const t = clock();
+    if (t > end + 0.05) { draw(null); return; }
+    draw(Math.max(0, t));
+    requestAnimationFrame(step);
+  };
+  requestAnimationFrame(step);
+}
+function stopPerformance() {
+  if (perfRun && animTime !== null) { animTime = null; if (story) render(); }
+  perfRun++;
+}
+
 function renderVoice() {
   const has = !!page().audio;
   const btn = $('#recBtn');
@@ -668,6 +749,7 @@ async function playBlob(blob) {
     src.connect(ctx.destination);
     src.start();
     voiceSrc = src;
+    return { start: ctx.currentTime, duration: buf.duration };
   } catch (err) {
     console.error(err);
     toast('That recording can’t play on this device. Try recording it again.');
@@ -968,6 +1050,7 @@ function selAction(act) {
   if (act === 'front') { objects.splice(objects.indexOf(o), 1); objects.push(o); }
   if (act === 'copy') {
     const c = { ...o, id: uid(), x: Math.min(W - 60, o.x + 60), y: Math.min(H - 60, o.y + 60) };
+    delete c.path;
     objects.push(c);
     selected = c;
   }
@@ -992,6 +1075,7 @@ view.addEventListener('pointerdown', (e) => {
   if (activePointer !== null) return;
   if (e.button > 0) return;
   closePanels();
+  stopPerformance();
   activePointer = e.pointerId;
   try { view.setPointerCapture(e.pointerId); } catch {}
   const pt = toPoint(e);
@@ -1001,10 +1085,12 @@ view.addEventListener('pointerdown', (e) => {
       const b = objBox(selected);
       const c = { x: b.x + b.w / 2, y: b.y + b.h / 2 };
       drag = { mode: 'resize', obj: selected, c, d0: Math.max(10, Math.hypot(pt.x - c.x, pt.y - c.y)), s0: selected.size, pushed: false };
+      recordSample(selected);
     } else {
       const o = hitObject(pt);
       selected = o;
       drag = o ? { mode: 'move', obj: o, dx: pt.x - o.x, dy: pt.y - o.y, pushed: false, start: pt } : null;
+      if (o) recordSample(o);
       render();
     }
     return;
@@ -1035,13 +1121,16 @@ view.addEventListener('pointermove', (e) => {
   drag.moving = true;
   const o = drag.obj;
   if (drag.mode === 'move') {
-    o.x = Math.max(0, Math.min(W, pt.x - drag.dx));
-    o.y = Math.max(0, Math.min(H, pt.y - drag.dy));
+    const nx = Math.max(0, Math.min(W, pt.x - drag.dx)), ny = Math.max(0, Math.min(H, pt.y - drag.dy));
+    if (!perf && o.path) for (const s of o.path) { s[1] += nx - o.x; s[2] += ny - o.y; }   // moving a puppet later moves its whole show
+    o.x = nx;
+    o.y = ny;
   } else {
     const max = o.type === 'sticker' ? 900 : 220, min = o.type === 'sticker' ? 40 : 28;
     const d = Math.hypot(pt.x - drag.c.x, pt.y - drag.c.y);
     o.size = Math.max(min, Math.min(max, Math.round(drag.s0 * d / drag.d0)));
   }
+  recordSample(o);
   requestRender();
 });
 function endPointer(e) {
@@ -1141,14 +1230,24 @@ async function openStory(s) {
 
 /* ---------------- read-my-book player ---------------- */
 let playerFrames = [], playerIdx = 0;
-async function renderPageCanvas(p) {
+async function renderPageBase(p) {
   const c = mkCanvas(W, H);
   const ctx = c.getContext('2d');
   ctx.fillStyle = p.bg;
   ctx.fillRect(0, 0, W, H);
   if (p.bgPhoto) { const img = await getPhoto(p.bgPhoto.src); if (img) drawCover(ctx, img); }
   if (p.drawing) { try { ctx.drawImage(await loadImg(p.drawing), 0, 0); } catch {} }
-  for (const o of p.objects || []) drawObject(ctx, o);
+  return c;
+}
+function drawPageAt(c, base, p, t) {
+  const ctx = c.getContext('2d');
+  ctx.drawImage(base, 0, 0);
+  for (const o of p.objects || []) drawObject(ctx, atTime(o, t));
+}
+async function renderPageCanvas(p) {
+  const base = await renderPageBase(p);
+  const c = mkCanvas(W, H);
+  drawPageAt(c, base, p, null);
   return c;
 }
 function titleCard(text, sub) {
@@ -1182,15 +1281,22 @@ async function openPlayer() {
   render();
   const title = (story.title || 'My Story').trim();
   playerFrames = [{ canvas: titleCard(title, 'a Storybloom book'), page: null }];
-  for (const p of story.pages) playerFrames.push({ canvas: await renderPageCanvas(p), page: p });
+  for (const p of story.pages) {
+    const base = await renderPageBase(p);
+    const canvas = mkCanvas(W, H);
+    drawPageAt(canvas, base, p, null);
+    playerFrames.push({ canvas, base, page: p });
+  }
   playerFrames.push({ canvas: titleCard('The End', ''), page: null });
   $('#player').hidden = false;
   $('#playerStage').innerHTML = '';
   playerIdx = 0;
   showFrame(0, 0);
 }
+function frameDraw(frame) { return (t) => drawPageAt(frame.canvas, frame.base, frame.page, t); }
 function showFrame(i, dir) {
   stopAudio();
+  stopPerformance();
   const stage = $('#playerStage');
   const old = stage.querySelector('.player-page:not(.leaving)');
   if (old) {
@@ -1211,12 +1317,21 @@ function showFrame(i, dir) {
   $('#readAloud').hidden = !(p && (p.audio || hasWords));
   $('#playerCredit').textContent = p?.bgPhoto?.credit ? 'Photo: ' + p.bgPhoto.credit : '';
   if (i === 0) speak(story.title || 'My Story');
-  else if (p && p.audio) setTimeout(() => playerIdx === i && playBlob(p.audio), 450);
+  else if (p) {
+    const frame = playerFrames[i];
+    if (isAnimated(p)) drawPageAt(frame.canvas, frame.base, p, 0);   // puppets wait at their starting spots
+    if (p.audio) setTimeout(() => playerIdx === i && performPage(p, frameDraw(frame)), 450);
+  }
 }
 function readCurrent() {
   const p = playerFrames[playerIdx]?.page;
   if (!p) return;
-  if (p.audio) { playBlob(p.audio); return; }
+  if (p.audio) {
+    const frame = playerFrames[playerIdx];
+    if (isAnimated(p)) drawPageAt(frame.canvas, frame.base, p, 0);
+    performPage(p, frameDraw(frame));
+    return;
+  }
   const words = (p.objects || []).filter((o) => o.type === 'text').sort((a, b) => a.y - b.y || a.x - b.x).map((o) => o.text).join('. ');
   speak(words);
 }
@@ -1235,6 +1350,7 @@ function turn(dir) {
 }
 function closePlayer() {
   stopAudio();
+  stopPerformance();
   $('#player').hidden = true;
   $('#playerStage').innerHTML = '';
   playerFrames = [];
@@ -1318,11 +1434,18 @@ function wire() {
   $('#dictate').onclick = startDictation;
 
   $('#recBtn').onclick = toggleRecord;
-  $('#playVoice').onclick = () => page().audio && playBlob(page().audio);
+  $('#playVoice').onclick = () => {
+    if (!page().audio) return;
+    selected = null;
+    if (isAnimated(page())) { animTime = 0; render(); }
+    performPage(page(), (t) => { animTime = t; render(); });
+  };
   $('#delVoice').onclick = () => {
     if (!confirm('Delete the voice on this page?')) return;
     stopAudio();
+    stopPerformance();
     page().audio = null;
+    for (const o of objects) delete o.path;
     renderVoice();
     renderPages();
     dirty = true;
