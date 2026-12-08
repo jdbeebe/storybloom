@@ -1,0 +1,153 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="theme-color" content="#fff7ec">
+<title>Storybloom</title>
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+
+<!-- ============ BOOKSHELF ============ -->
+<section id="home" class="view">
+  <header class="home-head">
+    <div class="brand">
+      <svg class="logo" viewBox="0 0 48 48" aria-hidden="true">
+        <circle cx="24" cy="14" r="8" fill="#ff8a5c"/><circle cx="34" cy="22" r="8" fill="#ffc94d"/>
+        <circle cx="30" cy="34" r="8" fill="#5cc8a8"/><circle cx="18" cy="34" r="8" fill="#6fa8ff"/>
+        <circle cx="14" cy="22" r="8" fill="#ff7eb6"/><circle cx="24" cy="25" r="6" fill="#fff7ec"/>
+      </svg>
+      <h1>Storybloom</h1>
+    </div>
+    <button id="newStory" class="btn big primary"><span data-icon="plus"></span>New story</button>
+  </header>
+  <p class="tagline">Draw it. Say it. Make it a book.</p>
+  <div id="shelf" class="shelf"></div>
+  <div id="emptyShelf" class="empty" hidden>
+    <p>No books yet.</p>
+    <p class="muted">Tap <b>New story</b> to make your first one.</p>
+  </div>
+</section>
+
+<!-- ============ EDITOR ============ -->
+<section id="editor" class="view" hidden>
+  <header class="topbar">
+    <button id="toHome" class="icon-btn" aria-label="My books" title="My books"><span data-icon="home"></span></button>
+    <input id="title" class="title-input" maxlength="60" aria-label="Story title" autocomplete="off" spellcheck="false">
+    <div class="spacer"></div>
+    <button id="undo" class="icon-btn" aria-label="Undo" title="Undo"><span data-icon="undo"></span></button>
+    <button id="redo" class="icon-btn" aria-label="Redo" title="Redo"><span data-icon="redo"></span></button>
+    <button id="printBtn" class="btn ghost hide-sm"><span data-icon="print"></span>Print</button>
+    <button id="playBtn" class="btn primary"><span data-icon="book"></span><span class="lbl">Read my book</span></button>
+  </header>
+
+  <div class="workspace">
+    <nav class="tools" id="tools" aria-label="Tools">
+      <button class="tool" data-tool="pen"><span data-icon="pen"></span><small>Pencil</small></button>
+      <button class="tool" data-tool="marker"><span data-icon="marker"></span><small>Marker</small></button>
+      <button class="tool" data-tool="crayon"><span data-icon="crayon"></span><small>Crayon</small></button>
+      <button class="tool" data-tool="fill"><span data-icon="fill"></span><small>Fill</small></button>
+      <button class="tool" data-tool="eraser"><span data-icon="eraser"></span><small>Eraser</small></button>
+      <button class="tool" data-tool="select"><span data-icon="move"></span><small>Move</small></button>
+      <div class="tool-sep"></div>
+      <button class="tool" id="stickerBtn"><span data-icon="star"></span><small>Stickers</small></button>
+      <button class="tool" id="textBtn"><span data-icon="text"></span><small>Words</small></button>
+      <button class="tool" id="bgBtn"><span data-icon="paper"></span><small>Scenes</small></button>
+    </nav>
+
+    <div class="stage" id="stage">
+      <canvas id="canvas"></canvas>
+      <div id="selBar" class="selbar" hidden>
+        <button data-act="bigger" aria-label="Bigger" title="Bigger"><span data-icon="plus"></span></button>
+        <button data-act="smaller" aria-label="Smaller" title="Smaller"><span data-icon="minus"></span></button>
+        <button data-act="flip" aria-label="Flip" title="Flip"><span data-icon="flip"></span></button>
+        <button data-act="edit" aria-label="Change words" title="Change words"><span data-icon="text"></span></button>
+        <button data-act="copy" aria-label="Copy" title="Copy"><span data-icon="copy"></span></button>
+        <button data-act="front" aria-label="Bring to front" title="Bring to front"><span data-icon="front"></span></button>
+        <button data-act="delete" class="danger" aria-label="Delete" title="Delete"><span data-icon="trash"></span></button>
+      </div>
+    </div>
+
+    <aside class="paints" aria-label="Colors and sizes">
+      <div id="colors" class="colors"></div>
+      <div id="sizes" class="sizes"></div>
+    </aside>
+  </div>
+
+  <footer class="pagebar">
+    <div class="voice">
+      <button id="recBtn" class="btn rec"><span data-icon="mic"></span><span id="recLabel">Record voice</span></button>
+      <button id="playVoice" class="icon-btn" aria-label="Play voice" title="Play my voice" hidden><span data-icon="play"></span></button>
+      <button id="delVoice" class="icon-btn" aria-label="Delete voice" title="Delete my voice" hidden><span data-icon="trash"></span></button>
+    </div>
+    <div id="pages" class="pages"></div>
+    <div class="page-actions">
+      <button id="pageLeft" class="icon-btn sm" aria-label="Move page left" title="Move page left"><span data-icon="left"></span></button>
+      <button id="pageRight" class="icon-btn sm" aria-label="Move page right" title="Move page right"><span data-icon="right"></span></button>
+      <button id="pageDel" class="icon-btn sm" aria-label="Delete page" title="Delete page"><span data-icon="trash"></span></button>
+      <button id="addPage" class="btn"><span data-icon="plus"></span>Page</button>
+    </div>
+  </footer>
+</section>
+
+<!-- ============ POPOVERS ============ -->
+<div id="stickerPanel" class="panel" hidden>
+  <div class="panel-head"><b>Stickers</b><button class="icon-btn sm" data-close aria-label="Close"><span data-icon="x"></span></button></div>
+  <div id="stickerTabs" class="tabs"></div>
+  <div id="stickerGrid" class="sticker-grid"></div>
+</div>
+
+<div id="bgPanel" class="panel" hidden>
+  <div class="panel-head"><b>Scenes</b><button class="icon-btn sm" data-close aria-label="Close"><span data-icon="x"></span></button></div>
+  <div id="bgTabs" class="tabs"></div>
+  <div id="bgGrid" class="bg-grid"></div>
+  <p id="bgCredit" class="credit"></p>
+</div>
+<input type="file" id="photoInput" accept="image/*" hidden>
+
+<dialog id="textDialog">
+  <form method="dialog" id="textForm">
+    <h2 id="textTitle">Add words</h2>
+    <div class="text-row">
+      <textarea id="textInput" rows="3" maxlength="300" placeholder="Once upon a time..."></textarea>
+      <button type="button" id="dictate" class="icon-btn" aria-label="Say it" title="Say it and I'll type it"><span data-icon="mic"></span></button>
+    </div>
+    <div class="opt-row">
+      <div class="seg" role="radiogroup" aria-label="Size">
+        <label><input type="radio" name="tsize" value="56">Small</label>
+        <label><input type="radio" name="tsize" value="84" checked>Medium</label>
+        <label><input type="radio" name="tsize" value="130">Big</label>
+      </div>
+      <label class="check"><input type="checkbox" id="bubble">Speech bubble</label>
+    </div>
+    <div class="dialog-actions">
+      <button value="cancel" class="btn ghost" formnovalidate>Cancel</button>
+      <button value="ok" id="textOk" class="btn primary">Add</button>
+    </div>
+  </form>
+</dialog>
+
+<!-- ============ PLAYER ============ -->
+<section id="player" hidden>
+  <div class="player-top">
+    <span id="playerCount" class="player-count"></span>
+    <div class="spacer"></div>
+    <button id="readAloud" class="btn"><span data-icon="speaker"></span>Read to me</button>
+    <button id="closePlayer" class="icon-btn" aria-label="Close book" title="Close book"><span data-icon="x"></span></button>
+  </div>
+  <div id="playerStage" class="player-stage"></div>
+  <button id="prevPage" class="turn prev" aria-label="Previous page"><span data-icon="left"></span></button>
+  <button id="nextPage" class="turn next" aria-label="Next page"><span data-icon="right"></span></button>
+  <div id="playerCredit" class="player-credit"></div>
+</section>
+
+<div id="printArea"></div>
+<div id="toast" class="toast" hidden></div>
+
+<script src="backgrounds/photos.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
