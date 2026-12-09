@@ -96,6 +96,10 @@ const newPage = () => ({ id: uid(), bg: '#ffffff', bgPhoto: null, drawing: null,
 /* ---------------- canvases ---------------- */
 const view = $('#canvas');
 view.width = W; view.height = H;
+// The editor canvas is bigger than the page: GX/GY of offstage room on each side, so
+// stickers can wait off the page and enter in a puppet show. VW x VH is the whole canvas.
+let GX = 0, GY = 0, VW = W, VH = H;
+const OFFSTAGE_X = 170, OFFSTAGE_Y = 70;   // at least this much room (page units)
 const vctx = view.getContext('2d');
 const drawCanvas = mkCanvas(W, H);                       // the kid's drawing (raster)
 const dctx = drawCanvas.getContext('2d', { willReadFrequently: true });
@@ -265,14 +269,38 @@ function requestRender() {
 }
 
 function render(showSelection = true) {
+  vctx.setTransform(1, 0, 0, 1, 0, 0);
   vctx.globalAlpha = 1;
   vctx.globalCompositeOperation = 'source-over';
+  vctx.clearRect(0, 0, VW, VH);
+  vctx.setTransform(1, 0, 0, 1, GX, GY);
+  vctx.save();
+  vctx.shadowColor = 'rgba(110,80,40,.16)';
+  vctx.shadowBlur = 28;
+  vctx.shadowOffsetY = 10;
   vctx.fillStyle = page().bg;
   vctx.fillRect(0, 0, W, H);
+  vctx.restore();
+  vctx.save();
+  vctx.beginPath();
+  vctx.rect(0, 0, W, H);
+  vctx.clip();
   if (bgImage) drawCover(vctx, bgImage);
   vctx.drawImage(drawCanvas, 0, 0);
   if (stroke && stroke.layered) drawLiveStroke(vctx);
+  vctx.restore();
   for (const o of objects) drawObject(vctx, atTime(o, animTime));
+  // whatever waits offstage shows faded: it won't be in the book until it moves onto the page
+  vctx.save();
+  vctx.beginPath();
+  vctx.rect(-GX, -GY, VW, VH);
+  vctx.rect(0, 0, W, H);
+  vctx.fillStyle = 'rgba(255,247,236,.62)';
+  vctx.fill('evenodd');
+  vctx.lineWidth = 3;
+  vctx.strokeStyle = '#efe0c8';
+  vctx.strokeRect(0, 0, W, H);
+  vctx.restore();
   if (lasso && lasso.length > 1) {
     vctx.save();
     vctx.beginPath();
@@ -303,6 +331,7 @@ function render(showSelection = true) {
     vctx.lineWidth = 6; vctx.stroke();
     vctx.restore();
   }
+  vctx.setTransform(1, 0, 0, 1, 0, 0);
   positionSelBar();
 }
 
@@ -392,10 +421,12 @@ function endStroke() {
   markDirty();
 }
 
-function floodFill(x0, y0, hex) {
+/* Fill the area around (x0, y0) on ctx (w x h). With keepInside, an area that runs out to
+   the edge is not filled (it's outside a grouped piece's lines): returns false. */
+function floodFill(ctx, W, H, x0, y0, hex, keepInside = false) {
   x0 = Math.floor(x0); y0 = Math.floor(y0);
-  if (x0 < 0 || y0 < 0 || x0 >= W || y0 >= H) return;
-  const img = dctx.getImageData(0, 0, W, H);
+  if (x0 < 0 || y0 < 0 || x0 >= W || y0 >= H) return false;
+  const img = ctx.getImageData(0, 0, W, H);
   const d = img.data;
   const s = (y0 * W + x0) * 4;
   const tr = d[s], tg = d[s + 1], tb = d[s + 2], ta = d[s + 3];
@@ -407,6 +438,7 @@ function floodFill(x0, y0, hex) {
   };
   const mask = new Uint8Array(W * H);
   const stack = [x0, y0];
+  let edge = false;
   while (stack.length) {
     const y = stack.pop();
     let x = stack.pop();
@@ -416,6 +448,7 @@ function floodFill(x0, y0, hex) {
     let up = false, down = false;
     while (x < W && !mask[i] && match(i * 4)) {
       mask[i] = 1;
+      if (x === 0 || x === W - 1 || y === 0 || y === H - 1) edge = true;
       if (y > 0) {
         const j = i - W;
         if (!mask[j] && match(j * 4)) { if (!up) { stack.push(x, y - 1); up = true; } } else up = false;
@@ -427,6 +460,7 @@ function floodFill(x0, y0, hex) {
       x++; i++;
     }
   }
+  if (keepInside && edge) return false;
   // grow the fill by 2px so it tucks under soft outline edges
   let grown = mask;
   for (let pass = 0; pass < 2; pass++) {
@@ -449,7 +483,36 @@ function floodFill(x0, y0, hex) {
     d[k + 2] = d[k + 2] * a + b * (1 - a);
     d[k + 3] = 255;
   }
-  dctx.putImageData(img, 0, 0);
+  ctx.putImageData(img, 0, 0);
+  return true;
+}
+
+/* Fill inside a grouped piece: its lines live in the piece, not in the drawing. */
+function fillPiece(pt) {
+  for (let i = objects.length - 1; i >= 0; i--) {
+    const o = objects[i];
+    if (o.type !== 'pic') continue;
+    const b = objBox(o);
+    if (pt.x < b.x || pt.x >= b.x + b.w || pt.y < b.y || pt.y >= b.y + b.h) continue;
+    const img = picCache.get(o.pid);
+    if (!img) continue;
+    const iw = img.naturalWidth || img.width, ih = img.naturalHeight || img.height;
+    let lx = (pt.x - b.x) * iw / b.w;
+    if (o.flip) lx = iw - 1 - lx;
+    const ly = (pt.y - b.y) * ih / b.h;
+    const c = mkCanvas(iw, ih);
+    const cx = c.getContext('2d', { willReadFrequently: true });
+    cx.drawImage(img, 0, 0);
+    if (!floodFill(cx, iw, ih, lx, ly, color, true)) continue;
+    pushUndo();
+    o.pid = uid();   // new pixels get a new name, so undo can bring back the old ones
+    picCache.set(o.pid, c);
+    o.src = c.toDataURL('image/png');
+    render();
+    markDirty();
+    return true;
+  }
+  return false;
 }
 
 /* ---------------- group (lasso) ---------------- */
@@ -570,7 +633,7 @@ const thumbCanvas = mkCanvas(320, 200);
 function makeThumb() {
   render(false);
   const t = thumbCanvas.getContext('2d');
-  t.drawImage(view, 0, 0, 320, 200);
+  t.drawImage(view, GX, GY, W, H, 0, 0, 320, 200);
   render();
   return thumbCanvas.toDataURL('image/jpeg', 0.75);
 }
@@ -1119,11 +1182,11 @@ function positionSelBar() {
   if (!selected || stroke || drag?.moving) { bar.hidden = true; return; }
   bar.hidden = false;
   bar.querySelector('[data-act="edit"]').hidden = selected.type !== 'text';
-  const scale = view.clientWidth / W;
+  const scale = view.clientWidth / VW;
   const b = objBox(selected);
   const stageRect = $('#stage').getBoundingClientRect();
   const canvasRect = view.getBoundingClientRect();
-  const ox = canvasRect.left - stageRect.left, oy = canvasRect.top - stageRect.top;
+  const ox = canvasRect.left - stageRect.left + GX * scale, oy = canvasRect.top - stageRect.top + GY * scale;
   const barW = bar.offsetWidth, barH = bar.offsetHeight;
   let cx = ox + (b.x + b.w / 2) * scale;
   cx = Math.max(barW / 2 + 4, Math.min(stageRect.width - barW / 2 - 4, cx));
@@ -1160,8 +1223,8 @@ let drag = null;
 function toPoint(e) {
   const r = view.getBoundingClientRect();
   return {
-    x: (e.clientX - r.left) * (W / r.width),
-    y: (e.clientY - r.top) * (H / r.height),
+    x: (e.clientX - r.left) * (VW / r.width) - GX,
+    y: (e.clientY - r.top) * (VH / r.height) - GY,
     p: e.pressure || 0.5,
     pen: e.pointerType === 'pen',
   };
@@ -1196,8 +1259,9 @@ view.addEventListener('pointerdown', (e) => {
     return;
   }
   if (tool === 'fill') {
+    if (fillPiece(pt)) return;
     pushUndo();
-    floodFill(pt.x, pt.y, color);
+    floodFill(dctx, W, H, pt.x, pt.y, color);
     render();
     markDirty();
     return;
@@ -1226,7 +1290,10 @@ view.addEventListener('pointermove', (e) => {
   drag.moving = true;
   const o = drag.obj;
   if (drag.mode === 'move') {
-    const nx = Math.max(0, Math.min(W, pt.x - drag.dx)), ny = Math.max(0, Math.min(H, pt.y - drag.dy));
+    // it can go fully off the page, but a bit always stays in view to grab again
+    const b = objBox(o), keep = 50;
+    const nx = Math.max(-GX - b.w / 2 + keep, Math.min(W + GX + b.w / 2 - keep, pt.x - drag.dx));
+    const ny = Math.max(-GY - b.h / 2 + keep, Math.min(H + GY + b.h / 2 - keep, pt.y - drag.dy));
     if (!perf && o.path) for (const s of o.path) { s[1] += nx - o.x; s[2] += ny - o.y; }   // moving a puppet later moves its whole show
     o.x = nx;
     o.y = ny;
@@ -1262,10 +1329,13 @@ function fitCanvas() {
   const stage = $('#stage');
   const sw = stage.clientWidth, sh = stage.clientHeight;
   if (!sw || !sh) return;
-  const scale = Math.min(sw / W, sh / H);
-  view.style.width = Math.floor(W * scale) + 'px';
-  view.style.height = Math.floor(H * scale) + 'px';
-  if (story) positionSelBar();
+  const scale = Math.min(sw / (W + 2 * OFFSTAGE_X), sh / (H + 2 * OFFSTAGE_Y));
+  VW = Math.round(sw / scale); VH = Math.round(sh / scale);
+  GX = Math.round((VW - W) / 2); GY = Math.round((VH - H) / 2);
+  if (view.width !== VW || view.height !== VH) { view.width = VW; view.height = VH; }
+  view.style.width = sw + 'px';
+  view.style.height = sh + 'px';
+  if (story && page()) render();
 }
 new ResizeObserver(fitCanvas).observe($('#stage'));
 

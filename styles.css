@@ -134,10 +134,8 @@ svg.i { width: 24px; height: 24px; fill: none; stroke: currentColor; stroke-widt
 .tool-sep { height: 2px; width: 44px; background: var(--line); border-radius: 2px; margin: 4px 0; flex: none; }
 
 .stage { position: relative; display: grid; place-items: center; min-width: 0; min-height: 0; }
-#canvas {
-  display: block; touch-action: none; background: #fff;
-  border-radius: 14px; box-shadow: 0 0 0 2px var(--line), 0 10px 30px rgba(110, 80, 40, .12);
-}
+/* the canvas fills the stage: the page sits in the middle, with offstage room around it */
+#canvas { position: absolute; left: 0; top: 0; display: block; touch-action: none; }
 #canvas.tool-select { cursor: grab; }
 #canvas.tool-fill { cursor: cell; }
 #canvas:not(.tool-select):not(.tool-fill) { cursor: crosshair; }
