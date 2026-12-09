@@ -477,10 +477,23 @@ function floodFill(ctx, W, H, x0, y0, hex, keepInside = false) {
   for (let i = 0; i < grown.length; i++) {
     if (!grown[i]) continue;
     const k = i * 4, a = d[k + 3] / 255;
-    // existing ink sits on top of the new paint
-    d[k] = d[k] * a + r * (1 - a);
-    d[k + 1] = d[k + 1] * a + g * (1 - a);
-    d[k + 2] = d[k + 2] * a + b * (1 - a);
+    if (clear) {
+      // painting an empty area: existing ink sits on top of the new paint
+      d[k] = d[k] * a + r * (1 - a);
+      d[k + 1] = d[k + 1] * a + g * (1 - a);
+      d[k + 2] = d[k + 2] * a + b * (1 - a);
+    } else if (mask[i]) {
+      // repainting an area that already has a color: swap it for the new one
+      d[k] = r; d[k + 1] = g; d[k + 2] = b;
+    } else {
+      // the soft edge where the old color meets a line: shift just the old color's share
+      const diff = Math.abs(d[k] - tr) + Math.abs(d[k + 1] - tg) + Math.abs(d[k + 2] - tb);
+      const w = Math.max(0, 1 - diff / 360);
+      d[k] = Math.max(0, Math.min(255, d[k] + (r - tr) * w));
+      d[k + 1] = Math.max(0, Math.min(255, d[k + 1] + (g - tg) * w));
+      d[k + 2] = Math.max(0, Math.min(255, d[k + 2] + (b - tb) * w));
+      continue;   // leave its see-through-ness alone
+    }
     d[k + 3] = 255;
   }
   ctx.putImageData(img, 0, 0);
