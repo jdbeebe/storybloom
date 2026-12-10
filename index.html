@@ -7,7 +7,7 @@
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="theme-color" content="#fff7ec">
 <title>Storybloom</title>
-<link rel="stylesheet" href="styles.css?v=8">
+<link rel="stylesheet" href="styles.css?v=9">
 </head>
 <body>
 
@@ -131,6 +131,22 @@
   </form>
 </dialog>
 
+<dialog id="cameraDialog">
+  <h2>Take a picture</h2>
+  <div class="cam-view">
+    <video id="camVideo" autoplay playsinline muted></video>
+    <canvas id="camShot" hidden></canvas>
+    <p id="camMsg" class="cam-msg" hidden></p>
+  </div>
+  <div class="dialog-actions cam-actions">
+    <button type="button" id="camCancel" class="btn ghost">Cancel</button>
+    <button type="button" id="camSwitch" class="btn ghost" hidden><span data-icon="flip"></span>Switch camera</button>
+    <button type="button" id="camRetake" class="btn ghost" hidden>Try again</button>
+    <button type="button" id="camSnap" class="btn primary"><span data-icon="camera"></span>Snap!</button>
+    <button type="button" id="camUse" class="btn primary" hidden>Use this picture</button>
+  </div>
+</dialog>
+
 <!-- ============ PLAYER ============ -->
 <section id="player" hidden>
   <div class="player-top">
@@ -148,7 +164,7 @@
 <div id="printArea"></div>
 <div id="toast" class="toast" hidden></div>
 
-<script src="backgrounds/photos.js?v=8"></script>
-<script src="app.js?v=8"></script>
+<script src="backgrounds/photos.js?v=9"></script>
+<script src="app.js?v=9"></script>
 </body>
 </html>

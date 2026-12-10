@@ -25,6 +25,7 @@ const ICONS = {
   eraser: '<path d="M8 21h12"/><path d="M3.5 15.5l10-10 6 6-7 7H7z"/><path d="M9 10l6 6"/>',
   fill: '<path d="M4.5 11.5L11 5l7 7-6.5 6.5a2 2 0 01-2.8 0l-4.2-4.2a2 2 0 010-2.8z"/><path d="M4.5 11.5h13.5"/><path d="M20 15s1.8 2.3 1.8 3.6a1.8 1.8 0 01-3.6 0C18.2 17.3 20 15 20 15z"/>',
   lasso: '<path d="M12 4c5 0 9 2.2 9 5s-4 5-9 5-9-2.2-9-5 4-5 9-5z" stroke-dasharray="3.2 2.6"/><path d="M6.5 12.6c-.8 1.6-.2 3.4 1.6 4.2L7 21"/>',
+  camera: '<path d="M4 8h3l2-3h6l2 3h3a1 1 0 011 1v9a1 1 0 01-1 1H4a1 1 0 01-1-1V9a1 1 0 011-1z"/><circle cx="12" cy="13" r="3.5"/>',
   move: '<path d="M12 3v18M3 12h18"/><path d="M9 6l3-3 3 3M9 18l3 3 3-3M6 9l-3 3 3 3M18 9l3 3-3 3"/>',
   star: '<path d="M12 3l2.7 5.6 6.1.9-4.4 4.3 1 6.1L12 17l-5.4 2.9 1-6.1-4.4-4.3 6.1-.9z"/>',
   text: '<path d="M5 7V5h14v2"/><path d="M12 5v14"/><path d="M9 19h6"/>',
@@ -1054,9 +1055,17 @@ function buildBackgrounds() {
       grid.append(b);
     }
   } else if (bgTab === 'My photos') {
+    // a camera button for every device that has one (desktop file pickers can't take pictures)
+    if (navigator.mediaDevices?.getUserMedia) {
+      const snap = document.createElement('button');
+      snap.className = 'btn primary photo-pick';
+      snap.innerHTML = icon('camera') + 'Take a picture';
+      snap.onclick = () => { closePanels(); openCamera(); };
+      grid.append(snap);
+    }
     const pick = document.createElement('button');
-    pick.className = 'btn primary photo-pick';
-    pick.innerHTML = icon('paper') + 'Take or pick a photo';
+    pick.className = 'btn ' + (navigator.mediaDevices?.getUserMedia ? 'ghost' : 'primary') + ' photo-pick';
+    pick.innerHTML = icon('paper') + (navigator.mediaDevices?.getUserMedia ? 'Pick a photo' : 'Take or pick a photo');
     pick.onclick = () => $('#photoInput').click();
     grid.append(pick);
     const seen = new Set();
@@ -1113,6 +1122,77 @@ async function onPhotoPicked(file) {
   } catch {
     toast('I couldn’t open that picture.');
   }
+}
+
+/* ---------------- camera ---------------- */
+let camStream = null, camFacing = 'user';
+async function openCamera() {
+  const dlg = $('#cameraDialog');
+  if (!dlg.open) dlg.showModal();
+  showCamState('live');
+  stopCamera();
+  const msg = $('#camMsg');
+  msg.hidden = false;
+  msg.textContent = 'Starting the camera…';
+  try {
+    camStream = await navigator.mediaDevices.getUserMedia({
+      video: { facingMode: camFacing, width: { ideal: 1920 }, height: { ideal: 1080 } }, audio: false,
+    });
+    if (!dlg.open) { stopCamera(); return; }
+    const v = $('#camVideo');
+    v.srcObject = camStream;
+    const settings = camStream.getVideoTracks()[0]?.getSettings?.() || {};
+    v.classList.toggle('mirror', settings.facingMode !== 'environment');
+    await v.play().catch(() => {});
+    msg.hidden = true;
+    const cams = (await navigator.mediaDevices.enumerateDevices()).filter((d) => d.kind === 'videoinput');
+    $('#camSwitch').hidden = cams.length < 2;
+  } catch (err) {
+    console.error(err);
+    msg.textContent = err && err.name === 'NotAllowedError'
+      ? 'The camera is blocked. Ask a grown-up to allow the camera for this site, then try again.'
+      : 'I couldn’t find a camera. You can pick a photo instead.';
+    $('#camSnap').hidden = true;
+  }
+}
+function showCamState(state) {
+  const live = state === 'live';
+  $('#camVideo').hidden = !live;
+  $('#camShot').hidden = live;
+  $('#camSnap').hidden = !live;
+  $('#camSwitch').hidden = !live || $('#camSwitch').hidden;
+  $('#camRetake').hidden = live;
+  $('#camUse').hidden = live;
+}
+function stopCamera() {
+  if (camStream) camStream.getTracks().forEach((t) => t.stop());
+  camStream = null;
+  $('#camVideo').srcObject = null;
+}
+function snapCamera() {
+  const v = $('#camVideo');
+  if (!v.videoWidth) return;
+  const c = $('#camShot');
+  c.width = W; c.height = H;
+  const ctx = c.getContext('2d');
+  const s = Math.max(W / v.videoWidth, H / v.videoHeight);
+  const w = v.videoWidth * s, h = v.videoHeight * s;
+  ctx.save();
+  if (v.classList.contains('mirror')) { ctx.translate(W, 0); ctx.scale(-1, 1); }   // keep it the way it looked
+  ctx.drawImage(v, (W - w) / 2, (H - h) / 2, w, h);
+  ctx.restore();
+  stopCamera();
+  showCamState('shot');
+}
+async function useSnapshot() {
+  const src = $('#camShot').toDataURL('image/jpeg', 0.85);
+  closeCamera();
+  await setBackground({ photo: { kind: 'own', id: uid(), src, name: 'My photo' } });
+}
+function closeCamera() {
+  stopCamera();
+  const dlg = $('#cameraDialog');
+  if (dlg.open) dlg.close();
 }
 
 function openPanel(id) {
@@ -1611,6 +1691,12 @@ function wire() {
   document.querySelectorAll('.tool[data-tool]').forEach((b) => { b.onclick = () => { closePanels(); setTool(b.dataset.tool); }; });
   $('#stickerBtn').onclick = () => { buildStickers(); openPanel('#stickerPanel'); };
   $('#bgBtn').onclick = () => { buildBackgrounds(); openPanel('#bgPanel'); };
+  $('#camCancel').onclick = closeCamera;
+  $('#camSnap').onclick = snapCamera;
+  $('#camRetake').onclick = openCamera;
+  $('#camUse').onclick = useSnapshot;
+  $('#camSwitch').onclick = () => { camFacing = camFacing === 'user' ? 'environment' : 'user'; openCamera(); };
+  $('#cameraDialog').addEventListener('close', stopCamera);   // Esc closes it too
   $('#photoInput').addEventListener('change', (e) => { onPhotoPicked(e.target.files[0]); e.target.value = ''; });
   $('#textBtn').onclick = () => openTextDialog();
   document.querySelectorAll('[data-close]').forEach((b) => { b.onclick = closePanels; });
@@ -1658,7 +1744,7 @@ function wire() {
       if (e.key === 'Escape') closePlayer();
       return;
     }
-    if (!story || e.target.matches('input, textarea') || $('#textDialog').open) return;
+    if (!story || e.target.matches('input, textarea') || $('#textDialog').open || $('#cameraDialog').open) return;
     const mod = e.metaKey || e.ctrlKey;
     if (mod && e.key.toLowerCase() === 'z') { e.preventDefault(); e.shiftKey ? redo() : undo(); }
     else if (mod && e.key.toLowerCase() === 'y') { e.preventDefault(); redo(); }
