@@ -731,6 +731,23 @@ async function addPage() {
   dirty = true;
   await saveNow();
 }
+/* Copy this page right after it: drawing, scene, stickers and words, but not the voice
+   or puppet moves, so the copy can tell the next part of the story. */
+async function duplicatePage() {
+  if (recorder) return;
+  dirty = true;
+  await saveNow();
+  const p = page();
+  const copy = {
+    ...newPage(), bg: p.bg, bgPhoto: p.bgPhoto ? { ...p.bgPhoto } : null, drawing: p.drawing, thumb: p.thumb,
+    objects: (p.objects || []).map((o) => { const c = { ...o, id: uid() }; delete c.path; return c; }),
+  };
+  story.pages.splice(pageIdx + 1, 0, copy);
+  await loadPage(pageIdx + 1);
+  dirty = true;
+  await saveNow();
+  toast('Page copied! Now change what happens next.');
+}
 async function deletePage() {
   if (recorder) return;
   if (story.pages.length === 1) {
@@ -1729,6 +1746,7 @@ function wire() {
   };
   $('#addPage').onclick = addPage;
   $('#pageDel').onclick = deletePage;
+  $('#pageDup').onclick = duplicatePage;
   $('#pageLeft').onclick = () => movePage(-1);
   $('#pageRight').onclick = () => movePage(1);
 
