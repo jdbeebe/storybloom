@@ -361,20 +361,81 @@ function widthFor(t, pt) {
 }
 const mid = (a, b) => ({ x: (a.x + b.x) / 2, y: (a.y + b.y) / 2, p: (a.p + b.p) / 2, pen: a.pen });
 
+/* The eraser also rubs out grouped pieces and stickers, which sit above the drawing.
+   Repeats one bit of the stroke (draw) on every piece it touches near points pts. */
+function erasePieces(pts, width, draw) {
+  const r = width / 2 + 2;
+  const x0 = Math.min(...pts.map((p) => p.x)) - r, x1 = Math.max(...pts.map((p) => p.x)) + r;
+  const y0 = Math.min(...pts.map((p) => p.y)) - r, y1 = Math.max(...pts.map((p) => p.y)) + r;
+  for (const o of objects) {
+    if (o.type === 'text') continue;
+    const b = objBox(o);
+    if (x1 < b.x || x0 > b.x + b.w || y1 < b.y || y0 > b.y + b.h) continue;
+    let ctx = stroke.erased.get(o);
+    if (!ctx) {
+      ctx = editablePiece(o);
+      if (!ctx) continue;
+      stroke.erased.set(o, ctx);
+    }
+    const c = ctx.canvas, k = c.width / o.size, f = o.flip ? -k : k;
+    ctx.save();
+    ctx.setTransform(f, 0, 0, k, c.width / 2 - f * o.x, c.height / 2 - k * o.y);
+    ctx.globalCompositeOperation = 'destination-out';
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    ctx.lineWidth = width;
+    draw(ctx);
+    ctx.restore();
+  }
+}
+/* Give o its own pixels to change (copies and undo keep the old ones). A sticker becomes a piece. */
+function editablePiece(o) {
+  let c;
+  if (o.type === 'sticker') {
+    const px = Math.max(400, Math.round(o.size));
+    c = mkCanvas(px, px);
+    drawObject(c.getContext('2d'), { type: 'sticker', char: o.char, x: px / 2, y: px / 2, size: px, flip: false });
+    o.type = 'pic';
+    o.ar = 1;
+    delete o.char;
+  } else {
+    const img = picCache.get(o.pid);
+    if (!img) return null;
+    c = mkCanvas(img.naturalWidth || img.width, img.naturalHeight || img.height);
+    c.getContext('2d').drawImage(img, 0, 0);
+  }
+  o.pid = uid();
+  o.src = c.toDataURL('image/png');
+  picCache.set(o.pid, c);
+  return c.getContext('2d');
+}
+function finishErasing(erased) {
+  for (const [o, ctx] of erased) {
+    const d = ctx.getImageData(0, 0, ctx.canvas.width, ctx.canvas.height).data;
+    let left = false;
+    for (let i = 3; i < d.length; i += 4) if (d[i] > 8) { left = true; break; }
+    if (left) o.src = ctx.canvas.toDataURL('image/png');
+    else objects.splice(objects.indexOf(o), 1);   // all rubbed out
+  }
+}
+
 function beginStroke(pt) {
   pushUndo();
   const layered = tool === 'marker' || tool === 'crayon';
   const ctx = layered ? sctx : dctx;
   if (layered) sctx.clearRect(0, 0, W, H);
-  stroke = { tool, ctx, layered, pts: [pt] };
+  stroke = { tool, ctx, layered, pts: [pt], erased: new Map() };
   ctx.lineCap = 'round';
   ctx.lineJoin = 'round';
   ctx.strokeStyle = color;
   ctx.fillStyle = color;
   ctx.globalCompositeOperation = tool === 'eraser' ? 'destination-out' : 'source-over';
-  ctx.beginPath();
-  ctx.arc(pt.x, pt.y, widthFor(tool, pt) / 2, 0, Math.PI * 2);
-  ctx.fill();
+  const dot = (c) => { c.beginPath(); c.arc(pt.x, pt.y, widthFor(tool, pt) / 2, 0, Math.PI * 2); c.fill(); };
+  dot(ctx);
+  if (tool === 'eraser') {
+    erasePieces([pt], widthFor(tool, pt), dot);
+    if (hitObject(pt)?.type === 'text') toast('To take words away, tap Move, then the words, then the trash can.');
+  }
   requestRender();
 }
 
@@ -385,20 +446,13 @@ function extendStroke(pt) {
   pts.push(pt);
   const ctx = stroke.ctx;
   const n = pts.length;
-  ctx.beginPath();
-  if (n === 2) {
-    const m = mid(pts[0], pts[1]);
-    ctx.lineWidth = widthFor(stroke.tool, pts[0]);
-    ctx.moveTo(pts[0].x, pts[0].y);
-    ctx.lineTo(m.x, m.y);
-  } else {
-    const p0 = pts[n - 3], p1 = pts[n - 2], p2 = pts[n - 1];
-    const m1 = mid(p0, p1), m2 = mid(p1, p2);
-    ctx.lineWidth = widthFor(stroke.tool, p1);
-    ctx.moveTo(m1.x, m1.y);
-    ctx.quadraticCurveTo(p1.x, p1.y, m2.x, m2.y);
-  }
-  ctx.stroke();
+  const p1 = pts[n - 2], m2 = mid(p1, pt);
+  const m1 = n === 2 ? p1 : mid(pts[n - 3], p1);
+  const width = widthFor(stroke.tool, p1);
+  const line = (c) => { c.beginPath(); c.moveTo(m1.x, m1.y); c.quadraticCurveTo(p1.x, p1.y, m2.x, m2.y); c.stroke(); };
+  ctx.lineWidth = width;
+  line(ctx);
+  if (stroke.tool === 'eraser') erasePieces([m1, p1, m2], width, line);
   requestRender();
 }
 
@@ -406,12 +460,13 @@ function endStroke() {
   const pts = stroke.pts;
   if (pts.length > 1) {
     const a = mid(pts[pts.length - 2], pts[pts.length - 1]), b = pts[pts.length - 1];
-    stroke.ctx.beginPath();
-    stroke.ctx.lineWidth = widthFor(stroke.tool, b);
-    stroke.ctx.moveTo(a.x, a.y);
-    stroke.ctx.lineTo(b.x, b.y);
-    stroke.ctx.stroke();
+    const width = widthFor(stroke.tool, b);
+    const line = (c) => { c.beginPath(); c.moveTo(a.x, a.y); c.lineTo(b.x, b.y); c.stroke(); };
+    stroke.ctx.lineWidth = width;
+    line(stroke.ctx);
+    if (stroke.tool === 'eraser') erasePieces([a, b], width, line);
   }
+  finishErasing(stroke.erased);
   if (stroke.layered) {
     drawLiveStroke(dctx);
     sctx.clearRect(0, 0, W, H);
